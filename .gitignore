@@ -1,0 +1,9 @@
+.DS_Store
+**/.DS_Store
+*.swp
+*.bak
+
+# Never commit a real environment file to a repo that ships an example one.
+.env
+.env.*
+!.env.example

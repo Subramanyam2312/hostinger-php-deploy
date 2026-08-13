@@ -1,0 +1,115 @@
+# Apache configuration for the web root.
+#
+# On Hostinger shared hosting the contents of this directory are what lives in
+# public_html; app/, storage/ and vendor/ sit one level above it and are therefore
+# unreachable over HTTP by construction, not just by rule.
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # --- Perimeter firewall ------------------------------------------------
+    # A first, cheap line of defence at the web-server level, complementing the
+    # application firewall in app/Middleware/Firewall.php. These catch the loudest
+    # probes before PHP is ever started, and match the request line only — never
+    # POST bodies — so the CMS can still submit HTML and code samples freely.
+
+    # Block the obvious injection/traversal payloads in the query string.
+    RewriteCond %{QUERY_STRING} (union[\s+]+select|information_schema|concat\s*\() [NC,OR]
+    RewriteCond %{QUERY_STRING} (<script|%3cscript|javascript:|onerror\s*=) [NC,OR]
+    RewriteCond %{QUERY_STRING} (\.\./|%2e%2e|/etc/passwd|php://|file://) [NC]
+    RewriteRule ^ - [F]
+
+    # Common CMS/probe paths this site does not have — WordPress, phpMyAdmin, etc.
+    # Refusing them cheaply keeps the logs and the app firewall quieter.
+    RewriteRule (?:^|/)(?:wp-login\.php|wp-admin|xmlrpc\.php|wp-content|wp-includes)(?:/|$) - [F,NC]
+    RewriteRule (?:^|/)(?:phpmyadmin|pma|adminer\.php|\.git|\.svn|\.aws)(?:/|$) - [F,NC]
+
+    # --- HTTPS -------------------------------------------------------------
+    # Hostinger terminates TLS at the proxy, so the request arrives on :80 with
+    # X-Forwarded-Proto set. Checking %{HTTPS} alone causes a redirect loop there.
+    RewriteCond %{HTTP:X-Forwarded-Proto} !https
+    RewriteCond %{HTTPS} !=on
+    RewriteCond %{HTTP_HOST} !^localhost [NC]
+    RewriteCond %{HTTP_HOST} !^127\.0\.0\.1 [NC]
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+    # --- Canonical host ----------------------------------------------------
+    # Non-www is canonical. Change both lines together if that ever flips.
+    RewriteCond %{HTTP_HOST} ^www\.(.+)$ [NC]
+    RewriteRule ^ https://%1%{REQUEST_URI} [L,R=301]
+
+    # --- Trailing slash ----------------------------------------------------
+    # /blog/ and /blog must not both resolve, or every page has a duplicate.
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteRule ^(.+)/$ /$1 [L,R=301]
+
+    # --- Front controller --------------------------------------------------
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteRule ^ index.php [L]
+</IfModule>
+
+# Directory listings off — without this, /assets/ enumerates the whole tree.
+Options -Indexes
+
+# TRACE/TRACK enable cross-site tracing; nothing here needs them.
+<IfModule mod_rewrite.c>
+    RewriteCond %{REQUEST_METHOD} ^(TRACE|TRACK)
+    RewriteRule ^ - [F]
+</IfModule>
+
+# Block dotfiles (.env, .git, editor backups) even if one is ever misplaced here.
+<FilesMatch "^\.">
+    Require all denied
+</FilesMatch>
+
+<FilesMatch "\.(env|md|json|lock|sql|log|ini|yml|yaml|dist|bak|swp)$">
+    Require all denied
+</FilesMatch>
+
+<IfModule mod_headers.c>
+    # Backstop only. The application sets the full header set per response, including
+    # the per-request CSP nonce, which cannot be expressed in static config.
+    Header always set X-Content-Type-Options "nosniff"
+    Header always unset X-Powered-By
+    Header always unset Server
+
+    # Restore the application's Content-Security-Policy.
+    #
+    # Hostinger's platform layer overwrites Content-Security-Policy above PHP, replacing
+    # the whole policy with a bare `upgrade-insecure-requests`. The nonces still reach the
+    # browser but nothing enforces them, so script-src stops protecting the site.
+    #
+    # Custom headers are not rewritten and mod_headers runs after the rewrite, so the app
+    # sends its policy as X-App-Csp (SecurityHeaders) and we copy it back here, then drop
+    # the carrier so it never reaches the client. This is what keeps the per-request nonce
+    # — a hardcoded policy here could not, because the value changes every response.
+    #
+    # The condition means that if the header is ever absent we leave whatever is already
+    # set alone rather than writing an empty, and therefore useless, policy.
+    Header always set Content-Security-Policy "expr=%{resp:X-App-Csp}" "expr=-n %{resp:X-App-Csp}"
+    Header always unset X-App-Csp
+</IfModule>
+
+# Long cache for fingerprinted assets. asset() appends ?v=<mtime>, so a changed
+# file gets a new URL and this never serves a stale build.
+<IfModule mod_expires.c>
+    ExpiresActive On
+    ExpiresByType text/css                "access plus 1 year"
+    ExpiresByType application/javascript  "access plus 1 year"
+    ExpiresByType image/webp              "access plus 1 year"
+    ExpiresByType image/jpeg              "access plus 1 year"
+    ExpiresByType image/png               "access plus 1 year"
+    ExpiresByType image/svg+xml           "access plus 1 year"
+    ExpiresByType font/woff2              "access plus 1 year"
+    ExpiresByType video/mp4               "access plus 1 month"
+    ExpiresDefault                        "access plus 1 hour"
+</IfModule>
+
+<IfModule mod_deflate.c>
+    AddOutputFilterByType DEFLATE text/html text/css text/plain text/xml
+    AddOutputFilterByType DEFLATE application/javascript application/json
+    AddOutputFilterByType DEFLATE image/svg+xml application/xml
+</IfModule>
+
+ErrorDocument 404 /index.php
